@@ -416,36 +416,65 @@ def delete_playlist(client: Client, playlist_id: str) -> None:
 
 
 class SearchResults:
-    """Typed search results backed by a single Document."""
+    """Typed search results backed by a single Document.
 
-    __slots__ = ("_doc", "_client")
+    The ``searchResults`` collection returns its primary data as a list holding
+    one resource, so relationships must be resolved against that resource
+    rather than against ``Document.primary``.
+    """
+
+    __slots__ = ("_doc", "_client", "_root")
 
     def __init__(self, doc: Document, client: Client) -> None:
         self._doc = doc
         self._client = client
+        self._root: Resource | None = next(iter(_as_list(doc)), None)
+
+    @property
+    def doc(self) -> Document:
+        return self._doc
+
+    @property
+    def id(self) -> str:
+        """Opaque, server-generated handle for this search, used for paging."""
+        return self._root.id if self._root else ""
+
+    @property
+    def query(self) -> str:
+        return self._root.attributes.get("query", "") if self._root else ""
+
+    @property
+    def tracking_id(self) -> str:
+        return self._root.attributes.get("trackingId", "") if self._root else ""
+
+    def related(self, rel: str) -> list[Resource]:
+        """Raw resources for one relationship of the search result."""
+        if self._root is None:
+            return []
+        return self._doc.related(rel, source=self._root)
 
     def _related_models(self, rel: str) -> list[Model]:
-        return [_dispatch_resource(r, self._doc, self._client) for r in self._doc.related(rel)]
+        return [_dispatch_resource(r, self._doc, self._client) for r in self.related(rel)]
 
     @property
     def tracks(self) -> list[Track]:
-        return [Track(r, self._doc, self._client) for r in self._doc.related("tracks")]
+        return [Track(r, self._doc, self._client) for r in self.related("tracks")]
 
     @property
     def albums(self) -> list[Album]:
-        return [Album(r, self._doc, self._client) for r in self._doc.related("albums")]
+        return [Album(r, self._doc, self._client) for r in self.related("albums")]
 
     @property
     def artists(self) -> list[Artist]:
-        return [Artist(r, self._doc, self._client) for r in self._doc.related("artists")]
+        return [Artist(r, self._doc, self._client) for r in self.related("artists")]
 
     @property
     def playlists(self) -> list[Playlist]:
-        return [Playlist(r, self._doc, self._client) for r in self._doc.related("playlists")]
+        return [Playlist(r, self._doc, self._client) for r in self.related("playlists")]
 
     @property
     def videos(self) -> list[Video]:
-        return [Video(r, self._doc, self._client) for r in self._doc.related("videos")]
+        return [Video(r, self._doc, self._client) for r in self.related("videos")]
 
     @property
     def top_hits(self) -> list[Model]:
@@ -460,18 +489,59 @@ def search(
     explicit_filter: str | None = None,
     include: tuple[str, ...] = ("artists", "albums", "tracks", "playlists", "videos", "topHits"),
 ) -> SearchResults:
-    """Search TIDAL catalog. Returns all result types in one request."""
+    """Search TIDAL catalog. Returns all result types in one request.
+
+    The query travels as the ``filter[query]`` parameter on the
+    ``searchResults`` collection. It is *not* a path segment: the
+    ``searchResults`` id is an opaque handle minted by the server, and sending
+    the query text in its place fails with ``INVALID_RESOURCE_ID``.
+
+    Each requested relationship comes back with its first page only, capped by
+    the server at 20 items.
+    """
     params = _params(countryCode=country_code, explicitFilter=explicit_filter, include=",".join(include))
-    doc = Document(client.oapi(f"searchResults/{query}", params))
+    params["filter[query]"] = query
+    doc = Document(client.oapi("searchResults", params))
     return SearchResults(doc, client)
+
+
+def _search_relationship(
+    client: Client,
+    query: str,
+    rel: str,
+    *,
+    country_code: str | None,
+    explicit_filter: str | None,
+    limit: int,
+) -> tuple[list[Resource], Document]:
+    """Resolve the opaque search handle, then page one of its relationships.
+
+    The collection response already carries the first page, so the extra round
+    trip is skipped when that alone satisfies *limit*.
+    """
+    results = search(
+        client,
+        query,
+        country_code=country_code,
+        explicit_filter=explicit_filter,
+        include=(rel,),
+    )
+    first = results.related(rel)
+
+    if not results.id or (limit and len(first) >= limit):
+        return (first[:limit] if limit else first), results.doc
+
+    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include=rel)
+    return _fetch_relationship(client, f"searchResults/{results.id}/relationships/{rel}", params, limit=limit)
 
 
 def search_tracks(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None, limit: int = 0
 ) -> tuple[list[Track], Document]:
     """Search tracks with full pagination."""
-    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="tracks")
-    items, doc = _fetch_relationship(client, f"searchResults/{query}/relationships/tracks", params, limit=limit)
+    items, doc = _search_relationship(
+        client, query, "tracks", country_code=country_code, explicit_filter=explicit_filter, limit=limit
+    )
     return [Track(r, doc, client) for r in items], doc
 
 
@@ -479,8 +549,9 @@ def search_albums(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None, limit: int = 0
 ) -> tuple[list[Album], Document]:
     """Search albums with full pagination."""
-    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="albums")
-    items, doc = _fetch_relationship(client, f"searchResults/{query}/relationships/albums", params, limit=limit)
+    items, doc = _search_relationship(
+        client, query, "albums", country_code=country_code, explicit_filter=explicit_filter, limit=limit
+    )
     return [Album(r, doc, client) for r in items], doc
 
 
@@ -488,8 +559,9 @@ def search_artists(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None, limit: int = 0
 ) -> tuple[list[Artist], Document]:
     """Search artists with full pagination."""
-    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="artists")
-    items, doc = _fetch_relationship(client, f"searchResults/{query}/relationships/artists", params, limit=limit)
+    items, doc = _search_relationship(
+        client, query, "artists", country_code=country_code, explicit_filter=explicit_filter, limit=limit
+    )
     return [Artist(r, doc, client) for r in items], doc
 
 
@@ -497,8 +569,9 @@ def search_playlists(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None, limit: int = 0
 ) -> tuple[list[Playlist], Document]:
     """Search playlists with full pagination."""
-    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="playlists")
-    items, doc = _fetch_relationship(client, f"searchResults/{query}/relationships/playlists", params, limit=limit)
+    items, doc = _search_relationship(
+        client, query, "playlists", country_code=country_code, explicit_filter=explicit_filter, limit=limit
+    )
     return [Playlist(r, doc, client) for r in items], doc
 
 
@@ -506,8 +579,9 @@ def search_videos(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None, limit: int = 0
 ) -> tuple[list[Video], Document]:
     """Search videos with full pagination."""
-    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="videos")
-    items, doc = _fetch_relationship(client, f"searchResults/{query}/relationships/videos", params, limit=limit)
+    items, doc = _search_relationship(
+        client, query, "videos", country_code=country_code, explicit_filter=explicit_filter, limit=limit
+    )
     return [Video(r, doc, client) for r in items], doc
 
 
@@ -515,8 +589,9 @@ def search_top_hits(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None, limit: int = 0
 ) -> tuple[list[Model], Document]:
     """Search top hits with full pagination."""
-    params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="topHits")
-    items, doc = _fetch_relationship(client, f"searchResults/{query}/relationships/topHits", params, limit=limit)
+    items, doc = _search_relationship(
+        client, query, "topHits", country_code=country_code, explicit_filter=explicit_filter, limit=limit
+    )
     return [_dispatch_resource(r, doc, client) for r in items], doc
 
 
@@ -526,21 +601,40 @@ def search_top_hits(
 class SearchSuggestions:
     """Search suggestions with direct hits."""
 
-    __slots__ = ("_doc", "_client")
+    __slots__ = ("_doc", "_client", "_root")
 
     def __init__(self, doc: Document, client: Client) -> None:
         self._doc = doc
         self._client = client
+        self._root: Resource | None = next(iter(_as_list(doc)), None)
+
+    @property
+    def doc(self) -> Document:
+        return self._doc
+
+    @property
+    def id(self) -> str:
+        return self._root.id if self._root else ""
 
     @property
     def direct_hits(self) -> list[Model]:
-        return [_dispatch_resource(r, self._doc, self._client) for r in self._doc.related("directHits")]
+        if self._root is None:
+            return []
+        return [
+            _dispatch_resource(r, self._doc, self._client)
+            for r in self._doc.related("directHits", source=self._root)
+        ]
 
 
 def search_suggestions(
     client: Client, query: str, *, country_code: str | None = None, explicit_filter: str | None = None
 ) -> SearchSuggestions:
-    """Get search suggestions for a query."""
+    """Get search suggestions for a query.
+
+    As with :func:`search`, the query is a ``filter[query]`` parameter on the
+    collection, not a path segment.
+    """
     params = _params(countryCode=country_code, explicitFilter=explicit_filter, include="directHits")
-    doc = Document(client.oapi(f"searchSuggestions/{query}", params))
+    params["filter[query]"] = query
+    doc = Document(client.oapi("searchSuggestions", params))
     return SearchSuggestions(doc, client)
