@@ -56,6 +56,7 @@ class StreamInfo:
         self,
         track_id: int,
         manifest_mime_type: str,
+        uri: str = "",
         mpd: MPEGDASH | None = None,
         bts: BTSManifest | None = None,
         drm_system: str = "",
@@ -65,6 +66,7 @@ class StreamInfo:
     ) -> None:
         self.track_id = track_id
         self.manifest_mime_type = manifest_mime_type
+        self.uri = uri
         self.mpd = mpd
         self.bts = bts
         self.drm_system = drm_system
@@ -155,6 +157,7 @@ def get_stream_oapi(
 
     raw = {
         "trackId": track_id,
+        "uri": uri,
         "manifestMimeType": mime,
         "manifest": manifest_b64,
         "drmSystem": drm.get("drmSystem", ""),
@@ -168,6 +171,7 @@ def _build_stream_info(raw: dict, track_id: int) -> StreamInfo:
     """Parse a playbackinfo response dict into a StreamInfo."""
     manifest_b64 = raw.get("manifest", "")
     mime = raw.get("manifestMimeType", "")
+    uri = raw.get("uri", "")
 
     try:
         manifest_text = base64.b64decode(manifest_b64).decode("utf-8")
@@ -196,6 +200,7 @@ def _build_stream_info(raw: dict, track_id: int) -> StreamInfo:
     return StreamInfo(
         track_id=raw.get("trackId", track_id),
         manifest_mime_type=mime,
+        uri=uri,
         mpd=mpd,
         bts=bts,
         drm_system=raw.get("drmSystem", ""),
