@@ -218,7 +218,13 @@ _CERT_REQUEST = bytes([0x08, 0x04])
 
 def fetch_service_certificate(client: Client, license_url: str) -> bytes:
     """Fetch the Widevine service certificate from the license server."""
-    resp = client.request("POST", license_url, data=_CERT_REQUEST, headers={"Content-Type": "application/octet-stream"})
+    resp = client.request(
+        "POST",
+        license_url,
+        data=_CERT_REQUEST,
+        headers={"Content-Type": "application/octet-stream"},
+        retry_unsafe=True,  # no server-side state
+    )
     return resp.content
 
 
@@ -234,7 +240,11 @@ def get_decryption_keys(client: Client, stream: StreamInfo, *, cdm: Any, service
         challenge = cdm.get_license_challenge(session_id, PSSH(stream.init_data[0]))
 
         resp = client.request(
-            "POST", stream.license_url, data=challenge, headers={"Content-Type": "application/octet-stream"}
+            "POST",
+            stream.license_url,
+            data=challenge,
+            headers={"Content-Type": "application/octet-stream"},
+            retry_unsafe=True,  # a license request changes nothing on the server
         )
 
         cdm.parse_license(session_id, resp.content)
